@@ -29,23 +29,38 @@ class HighPass(sampleRate: Int, cutoffHz: Double = 45.0) {
     }
 }
 
+private const val HOLD_FRAMES = 65 // about 3 seconds
+
 /** Median of recent readings drops one-off spikes; light averaging then steadies the line. */
 class PitchSmoother {
     private val recent = ArrayDeque<Float>()
     private var smooth = 0f
+    private var missed = 0
+
+    /** False while [add] is repeating the last reading after the note has faded. */
+    val isLive: Boolean get() = missed == 0
+
+    fun reset() {
+        recent.clear()
+        smooth = 0f
+        missed = 0
+    }
 
     fun add(freq: Float?): Float? {
         if (freq == null) {
-            recent.clear()
-            smooth = 0f
+            if (smooth == 0f) return null
+            if (++missed <= HOLD_FRAMES) return smooth
+            reset()
             return null
         }
+        if (missed > 8) reset() // a fresh pluck after a pause starts a new average
+        missed = 0
         recent.addLast(freq)
-        if (recent.size > 5) recent.removeFirst()
+        if (recent.size > 11) recent.removeFirst()
         val median = recent.sorted()[recent.size / 2]
         // Follow a new note or a big turn of the peg (over 40 cents) immediately
         smooth = if (smooth == 0f || abs(1200f * log2(median / smooth)) > 40f) median
-        else smooth * 0.7f + median * 0.3f
+        else smooth * 0.85f + median * 0.15f
         return smooth
     }
 }

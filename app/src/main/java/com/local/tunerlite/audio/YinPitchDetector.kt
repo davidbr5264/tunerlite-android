@@ -18,12 +18,16 @@ class YinPitchDetector(
     // Compare as many samples as the buffer allows: more periods, less noise
     private val window = bufferSize - maxTau - 1
 
-    fun detect(samples: FloatArray): Float? {
+    /** With [targetHz] set, only pitches within about 4 semitones of it are considered. */
+    fun detect(samples: FloatArray, targetHz: Float? = null): Float? {
+        val lo = if (targetHz == null) minTau else (sampleRate / (targetHz * 1.26f)).toInt().coerceIn(minTau, maxTau - 2)
+        val hi = if (targetHz == null) maxTau else (sampleRate * 1.26f / targetHz).toInt().coerceIn(lo + 2, maxTau)
+
         // Simple RMS noise gate to ignore room hiss
         var energy = 0.0
         for (s in samples) energy += s * s
         val rms = sqrt(energy / samples.size)
-        if (rms < 0.012) return null
+        if (rms < 0.004) return null
 
         // 1. Difference function
         yinBuffer[0] = 0f
@@ -47,10 +51,10 @@ class YinPitchDetector(
 
         // 3. Absolute threshold
         var tauEstimate = -1
-        var tau = minTau
-        while (tau < maxTau) {
+        var tau = lo
+        while (tau < hi) {
             if (yinBuffer[tau] < threshold) {
-                while (tau + 1 < maxTau && yinBuffer[tau + 1] < yinBuffer[tau]) {
+                while (tau + 1 < hi && yinBuffer[tau + 1] < yinBuffer[tau]) {
                     tau++
                 }
                 tauEstimate = tau
@@ -60,11 +64,14 @@ class YinPitchDetector(
         }
         // A noisy or fading note may never cross the threshold: accept a fairly clear best match
         if (tauEstimate == -1) {
-            var best = minTau
-            for (t in minTau until maxTau) if (yinBuffer[t] < yinBuffer[best]) best = t
+            var best = lo
+            for (t in lo until hi) if (yinBuffer[t] < yinBuffer[best]) best = t
             if (yinBuffer[best] > 0.3f) return null
             tauEstimate = best
         }
+
+        // A minimum on the edge of a narrowed range means the real pitch lies outside it
+        if (targetHz != null && (tauEstimate <= lo || tauEstimate >= hi - 1)) return null
 
         // 4. Parabolic interpolation for sub-sample accuracy
         val betterTau = if (tauEstimate in 1..maxTau) {

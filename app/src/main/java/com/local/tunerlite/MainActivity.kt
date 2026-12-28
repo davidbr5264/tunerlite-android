@@ -143,11 +143,15 @@ private fun TunerScreen(engine: TunerEngine) {
         ActivityResultContracts.RequestPermission()
     ) { granted -> hasMicPermission = granted }
 
+    SideEffect { engine.targetHz = selectedPreset.strings.getOrNull(lockedString)?.freqHz?.toFloat() }
+
     // Records only while the app is visible; preset changes no longer restart the mic
     LifecycleStartEffect(hasMicPermission) {
         if (hasMicPermission) {
-            engine.startListening(scope) { freq ->
-                if (freq == null) {
+            engine.startListening(scope) { freq, live ->
+                if (freq != null && !live) {
+                    // Note faded: leave the last reading and line frozen on screen
+                } else if (freq == null) {
                     reading = null
                     wasInTune = false
                     record(null)
@@ -294,7 +298,7 @@ private fun TunerScreen(engine: TunerEngine) {
     }
 }
 
-private const val TRACE_POINTS = 90 // about 4 seconds
+private const val TRACE_POINTS = 130 // about 6 seconds
 
 private fun centsColor(cents: Float) = when {
     abs(cents) <= 3f -> InTuneGreen

@@ -24,10 +24,11 @@ class TunerEngine {
     private val detector = YinPitchDetector(sampleRate, bufferSize)
     private var listenJob: Job? = null
     private var toneJob: Job? = null
+    @Volatile var targetHz: Float? = null
     @Volatile private var muteUntil = 0L
 
     @SuppressLint("MissingPermission")
-    fun startListening(scope: CoroutineScope, onFrequency: (Float?) -> Unit) {
+    fun startListening(scope: CoroutineScope, onFrequency: (freq: Float?, live: Boolean) -> Unit) {
         stopListening()
         val previous = listenJob
         previous?.cancel()
@@ -50,6 +51,7 @@ class TunerEngine {
                 val window = FloatArray(bufferSize)
                 val smoother = PitchSmoother()
                 val highPass = HighPass(sampleRate)
+                var lastTarget = targetHz
                 while (isActive) {
                     val read = record.read(pcm, 0, hop)
                     if (read <= 0) break
@@ -58,8 +60,14 @@ class TunerEngine {
                     for (i in 0 until read) window[bufferSize - read + i] = highPass.process(pcm[i] / 32768f)
                     // Ignore the mic while our own reference tone is sounding
                     val muted = SystemClock.elapsedRealtime() < muteUntil
-                    val result = smoother.add(if (muted) null else detector.detect(window))
-                    withContext(Dispatchers.Main) { onFrequency(result) }
+                    val target = targetHz
+                    if (target != lastTarget) {
+                        smoother.reset()
+                        lastTarget = target
+                    }
+                    val result = smoother.add(if (muted) null else detector.detect(window, target))
+                    val live = smoother.isLive
+                    withContext(Dispatchers.Main) { onFrequency(result, live) }
                 }
             } finally {
                 record.release()
