@@ -68,7 +68,7 @@ object PitchUtils {
     fun mapFrequency(freqHz: Float, preset: TuningPreset, a4Hz: Double = 440.0): PitchReading {
         if (preset.strings.isNotEmpty()) {
             val closest = preset.strings.minByOrNull { abs(1200.0 * log2(freqHz / it.freqHz)) }!!
-            val cents = (1200.0 * log2(freqHz / closest.freqHz)).toFloat().coerceIn(-50f, 50f)
+            val cents = (1200.0 * log2(freqHz / closest.freqHz)).toFloat()
             val note = closest.label.dropLast(1)
             val octave = closest.label.last().digitToIntOrNull() ?: 0
             return PitchReading(freqHz, note, octave, cents, closest.freqHz.toFloat())

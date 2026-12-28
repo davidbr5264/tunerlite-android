@@ -11,7 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -129,6 +129,7 @@ private fun TunerScreen(engine: TunerEngine) {
     }
     var presetIndex by rememberSaveable { mutableIntStateOf(0) }
     val selectedPreset = PitchUtils.PRESETS[presetIndex]
+    var lockedString by rememberSaveable { mutableIntStateOf(-1) } // -1 = auto
     var reading by remember { mutableStateOf<PitchReading?>(null) }
     var wasInTune by remember { mutableStateOf(false) }
     // Recent cents offsets, oldest first; null leaves a gap in the line
@@ -151,7 +152,13 @@ private fun TunerScreen(engine: TunerEngine) {
                     wasInTune = false
                     record(null)
                 } else {
-                    val mapped = PitchUtils.mapFrequency(freq, PitchUtils.PRESETS[presetIndex])
+                    val mapped = PitchUtils.mapFrequency(
+                        freq,
+                        PitchUtils.PRESETS[presetIndex].let { preset ->
+                            val locked = preset.strings.getOrNull(lockedString)
+                            if (locked == null) preset else preset.copy(strings = listOf(locked))
+                        }
+                    )
                     if (reading?.targetFreqHz != mapped.targetFreqHz) record(null) // new note
                     record(mapped.centsOffset)
                     reading = mapped
@@ -207,7 +214,12 @@ private fun TunerScreen(engine: TunerEngine) {
             items(PitchUtils.PRESETS) { preset ->
                 FilterChip(
                     selected = selectedPreset == preset,
-                    onClick = { presetIndex = PitchUtils.PRESETS.indexOf(preset) },
+                    onClick = {
+                        presetIndex = PitchUtils.PRESETS.indexOf(preset)
+                        lockedString = -1
+                        reading = null
+                        trace.clear()
+                    },
                     label = { Text(preset.name) }
                 )
             }
@@ -237,7 +249,8 @@ private fun TunerScreen(engine: TunerEngine) {
         if (selectedPreset.strings.isNotEmpty()) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    "Tap a string for reference tone",
+                    if (lockedString < 0) "Auto. Tap a string to lock it and hear it"
+                    else "Locked. Tap the string again for auto",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -246,16 +259,31 @@ private fun TunerScreen(engine: TunerEngine) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    selectedPreset.strings.forEach { stringNote ->
+                    selectedPreset.strings.forEachIndexed { index, stringNote ->
+                        val locked = index == lockedString
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .clickable { engine.playReferenceTone(scope, stringNote.freqHz) },
+                                .background(
+                                    if (locked) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                                )
+                                .selectable(selected = locked) {
+                                    lockedString = if (locked) -1 else index
+                                    reading = null
+                                    wasInTune = false
+                                    trace.clear()
+                                    if (!locked) engine.playReferenceTone(scope, stringNote.freqHz)
+                                },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(stringNote.label, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                stringNote.label,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (locked) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                 }
@@ -282,7 +310,7 @@ private fun PitchTrace(trace: List<Float?>) {
         val half = size.width / 2f - pad
         val step = (size.height - 2 * pad) / (TRACE_POINTS - 1)
         fun point(index: Int, cents: Float) = Offset(
-            x = size.width / 2f + cents / 50f * half,
+            x = size.width / 2f + cents.coerceIn(-50f, 50f) / 50f * half,
             y = pad + (trace.lastIndex - index) * step
         )
 
