@@ -32,7 +32,7 @@ class YinPitchDetector(
         var energy = 0.0
         for (s in samples) energy += s * s
         val rms = sqrt(energy / samples.size)
-        if (rms < 0.0015) return null
+        if (rms < 0.0025) return null
 
         // 1. Difference function
         yinBuffer[0] = 0f
