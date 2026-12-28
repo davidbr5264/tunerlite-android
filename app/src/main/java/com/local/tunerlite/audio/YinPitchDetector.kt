@@ -1,0 +1,73 @@
+package com.local.tunerlite.audio
+
+import kotlin.math.sqrt
+
+/**
+ * Pure Kotlin YIN pitch detector tuned for guitar fundamentals (60 Hz - 1000 Hz).
+ */
+class YinPitchDetector(
+    private val sampleRate: Int,
+    bufferSize: Int,
+    private val threshold: Float = 0.15f
+) {
+    private val halfSize = bufferSize / 2
+        private val minTau = (sampleRate / 1000f).toInt().coerceAtLeast(2)
+    private val maxTau = (sampleRate / 60f).toInt().coerceAtMost(halfSize - 2)
+    private val yinBuffer = FloatArray(maxTau + 2)
+
+    fun detect(samples: FloatArray): Float? {
+        // Simple RMS noise gate to ignore room hiss
+        var energy = 0.0
+        for (s in samples) energy += s * s
+        val rms = sqrt(energy / samples.size)
+        if (rms < 0.012) return null
+
+        // 1. Difference function
+        yinBuffer[0] = 0f
+        for (tau in 1..maxTau + 1) {
+            var sum = 0f
+            for (i in 0 until halfSize) {
+                val delta = samples[i] - samples[i + tau]
+                sum += delta * delta
+            }
+            yinBuffer[tau] = sum
+        }
+
+        // 2. Cumulative mean normalized difference (CMND)
+        yinBuffer[0] = 1f
+        var runningSum = 0f
+        for (tau in 1..maxTau + 1) {
+            runningSum += yinBuffer[tau]
+            yinBuffer[tau] = if (runningSum == 0f) 1f else yinBuffer[tau] * tau / runningSum
+        }
+
+        // 3. Absolute threshold
+        var tauEstimate = -1
+        var tau = minTau
+        while (tau < maxTau) {
+            if (yinBuffer[tau] < threshold) {
+                while (tau + 1 < maxTau && yinBuffer[tau + 1] < yinBuffer[tau]) {
+                    tau++
+                }
+                tauEstimate = tau
+                break
+            }
+            tau++
+        }
+        if (tauEstimate == -1) return null
+
+        // 4. Parabolic interpolation for sub-sample accuracy
+        val betterTau = if (tauEstimate in 1..maxTau) {
+            val s0 = yinBuffer[tauEstimate - 1]
+            val s1 = yinBuffer[tauEstimate]
+            val s2 = yinBuffer[tauEstimate + 1]
+            val denom = 2f * (2f * s1 - s2 - s0)
+            if (denom != 0f) tauEstimate + (s2 - s0) / denom else tauEstimate.toFloat()
+        } else {
+            tauEstimate.toFloat()
+        }
+
+        val freq = sampleRate / betterTau
+        return if (freq in 55f..1100f) freq else null
+    }
+}
