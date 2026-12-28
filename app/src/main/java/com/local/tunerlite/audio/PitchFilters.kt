@@ -32,22 +32,28 @@ class HighPass(sampleRate: Int, cutoffHz: Double = 45.0) {
 private const val HOLD_FRAMES = 130 // about 3 seconds
 private const val PAUSE_FRAMES = 16
 private const val CONFIRM_FRAMES = 4
-private const val HISTORY = 13 // about 0.3 seconds
+private const val ATTACK_FRAMES = 4 // a fresh pluck starts sharp
+private const val HISTORY = 21 // about 0.5 seconds, longer than a string's wobble
 private const val START_NOISE = 0.2f
 private const val KEEP_NOISE = 0.3f
+private const val DEADBAND = 1f // cents
 
 private fun cents(a: Float, b: Float) = 1200f * log2(a / b)
 
 /**
- * A new note must be clear and repeat before it is shown. A held note is median filtered,
- * then followed slowly for small wobbles and quickly for real turns of the peg.
+ * A new note must be clear and repeat before it is shown. A held note is averaged without
+ * its outliers, and the line rests until the pitch has really moved.
  */
 class PitchSmoother {
     private val recent = ArrayDeque<Float>()
     private var smooth = 0f
+    private var shown = 0f
+    private var moving = false
+    private var drift = 0 // frames the pitch has stayed on one side of the line
     private var candidate = 0f
     private var confirmations = 0
     private var missed = 0
+    private var skip = 0
     private var age = 0 // frames averaged since the pluck
 
     /** False while [add] is repeating the last reading after the note has faded. */
@@ -56,8 +62,13 @@ class PitchSmoother {
     fun reset() {
         recent.clear()
         smooth = 0f
+        shown = 0f
+        moving = false
+        drift = 0
         confirmations = 0
         missed = 0
+        skip = 0
+        age = 0
     }
 
     fun add(freq: Float?, noise: Float = 0f): Float? {
@@ -71,32 +82,47 @@ class PitchSmoother {
             confirmations = if (confirmations > 0 && abs(cents(freq, candidate)) < 25f) confirmations + 1 else 1
             candidate = freq
             if (confirmations < CONFIRM_FRAMES) return miss()
-            recent.clear()
+            reset()
             smooth = freq
-            age = 0
-        }
-        if (missed > PAUSE_FRAMES) { // a fresh pluck starts a new average
+            shown = freq
+        } else if (missed > PAUSE_FRAMES) {
+            // Same string plucked again: stay where we were until the attack has passed
             recent.clear()
-            smooth = freq
             age = 0
+            skip = ATTACK_FRAMES
         }
         confirmations = 0
         missed = 0
+        if (skip > 0) {
+            skip--
+            return shown
+        }
         recent.addLast(freq)
         if (recent.size > HISTORY) recent.removeFirst()
-        val median = recent.sorted()[recent.size / 2]
-        val move = (abs(cents(median, smooth)) / 20f).coerceAtMost(1f)
+        val sorted = recent.sorted()
+        val cut = sorted.size / 4
+        val middle = sorted.subList(cut, sorted.size - cut).average().toFloat()
+        val offset = cents(middle, smooth)
+        // A wobble changes sides several times a second; a turning peg does not
+        drift = when {
+            offset > 1.5f -> maxOf(drift, 0) + 1
+            offset < -1.5f -> minOf(drift, 0) - 1
+            else -> 0
+        }
+        val move = (abs(offset) / 20f).coerceAtMost(1f)
         val clean = (1f - noise / KEEP_NOISE).coerceIn(0f, 1f)
-        val steady = (0.05f + 0.25f * move * move) * (0.3f + 0.7f * clean)
-        // Settle fast just after the pluck, which starts slightly sharp
+        val steady = (0.04f + 0.25f * move * move) * (0.3f + 0.7f * clean)
         age++
-        smooth += (median - smooth) * if (age < 20) maxOf(steady, 0.2f) else steady
-        return smooth
+        smooth += (middle - smooth) * if (age < 20 || abs(drift) > 8) maxOf(steady, 0.15f) else steady
+        val gap = abs(cents(smooth, shown))
+        if (gap > DEADBAND) moving = true else if (gap < 0.25f) moving = false
+        if (moving) shown += (smooth - shown) * 0.2f
+        return shown
     }
 
     private fun miss(): Float? {
         if (smooth == 0f) return null
-        if (++missed <= HOLD_FRAMES) return smooth
+        if (++missed <= HOLD_FRAMES) return shown
         reset()
         return null
     }
