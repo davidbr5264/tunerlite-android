@@ -14,6 +14,9 @@ class YinPitchDetector(
         private val minTau = (sampleRate / 1000f).toInt().coerceAtLeast(2)
     private val maxTau = (sampleRate / 60f).toInt().coerceAtMost(halfSize - 2)
     private val yinBuffer = FloatArray(maxTau + 2)
+    private val difference = FloatArray(maxTau + 2)
+    // Compare as many samples as the buffer allows: more periods, less noise
+    private val window = bufferSize - maxTau - 1
 
     fun detect(samples: FloatArray): Float? {
         // Simple RMS noise gate to ignore room hiss
@@ -26,11 +29,12 @@ class YinPitchDetector(
         yinBuffer[0] = 0f
         for (tau in 1..maxTau + 1) {
             var sum = 0f
-            for (i in 0 until halfSize) {
+            for (i in 0 until window) {
                 val delta = samples[i] - samples[i + tau]
                 sum += delta * delta
             }
             yinBuffer[tau] = sum
+            difference[tau] = sum
         }
 
         // 2. Cumulative mean normalized difference (CMND)
@@ -54,13 +58,19 @@ class YinPitchDetector(
             }
             tau++
         }
-        if (tauEstimate == -1) return null
+        // A noisy or fading note may never cross the threshold: accept a fairly clear best match
+        if (tauEstimate == -1) {
+            var best = minTau
+            for (t in minTau until maxTau) if (yinBuffer[t] < yinBuffer[best]) best = t
+            if (yinBuffer[best] > 0.3f) return null
+            tauEstimate = best
+        }
 
         // 4. Parabolic interpolation for sub-sample accuracy
         val betterTau = if (tauEstimate in 1..maxTau) {
-            val s0 = yinBuffer[tauEstimate - 1]
-            val s1 = yinBuffer[tauEstimate]
-            val s2 = yinBuffer[tauEstimate + 1]
+            val s0 = difference[tauEstimate - 1]
+            val s1 = difference[tauEstimate]
+            val s2 = difference[tauEstimate + 1]
             val denom = 2f * (2f * s1 - s2 - s0)
             if (denom != 0f) tauEstimate + (s2 - s0) / denom else tauEstimate.toFloat()
         } else {

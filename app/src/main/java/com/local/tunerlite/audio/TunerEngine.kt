@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,7 +15,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 
@@ -24,6 +24,7 @@ class TunerEngine {
     private val detector = YinPitchDetector(sampleRate, bufferSize)
     private var listenJob: Job? = null
     private var toneJob: Job? = null
+    @Volatile private var muteUntil = 0L
 
     @SuppressLint("MissingPermission")
     fun startListening(scope: CoroutineScope, onFrequency: (Float?) -> Unit) {
@@ -47,21 +48,17 @@ class TunerEngine {
                 val hop = bufferSize / 2
                 val pcm = ShortArray(hop)
                 val window = FloatArray(bufferSize)
-                var smooth = 0f
+                val smoother = PitchSmoother()
+                val highPass = HighPass(sampleRate)
                 while (isActive) {
                     val read = record.read(pcm, 0, hop)
                     if (read <= 0) break
                     // Sliding window: twice the update rate, same low-note resolution
                     window.copyInto(window, 0, read, bufferSize)
-                    for (i in 0 until read) window[bufferSize - read + i] = pcm[i] / 32768f
-                    val freq = detector.detect(window)
-                    smooth = when {
-                        freq == null -> 0f
-                        // Jump straight to a new note (more than about half a semitone)
-                        smooth == 0f || abs(freq / smooth - 1f) > 0.03f -> freq
-                        else -> smooth * 0.75f + freq * 0.25f
-                    }
-                    val result = if (freq == null) null else smooth
+                    for (i in 0 until read) window[bufferSize - read + i] = highPass.process(pcm[i] / 32768f)
+                    // Ignore the mic while our own reference tone is sounding
+                    val muted = SystemClock.elapsedRealtime() < muteUntil
+                    val result = smoother.add(if (muted) null else detector.detect(window))
                     withContext(Dispatchers.Main) { onFrequency(result) }
                 }
             } finally {
@@ -76,6 +73,7 @@ class TunerEngine {
     }
 
     fun playReferenceTone(scope: CoroutineScope, freqHz: Double) {
+        muteUntil = SystemClock.elapsedRealtime() + 1500
         toneJob?.cancel()
         toneJob = scope.launch(Dispatchers.Default) {
             val durationSec = 1.2

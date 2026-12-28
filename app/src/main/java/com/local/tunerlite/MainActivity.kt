@@ -32,7 +32,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -45,9 +44,8 @@ import com.local.tunerlite.audio.PitchReading
 import com.local.tunerlite.audio.PitchUtils
 import com.local.tunerlite.audio.TunerEngine
 import kotlinx.coroutines.launch
-import kotlin.math.cos
+import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private val InTuneGreen = Color(0xFF4ADE80)
 private val AccentAmber = Color(0xFFFBBF24)
@@ -133,6 +131,12 @@ private fun TunerScreen(engine: TunerEngine) {
     val selectedPreset = PitchUtils.PRESETS[presetIndex]
     var reading by remember { mutableStateOf<PitchReading?>(null) }
     var wasInTune by remember { mutableStateOf(false) }
+    // Recent cents offsets, oldest first; null leaves a gap in the line
+    val trace = remember { mutableStateListOf<Float?>() }
+    fun record(cents: Float?) {
+        trace.add(cents)
+        if (trace.size > TRACE_POINTS) trace.removeAt(0)
+    }
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -145,8 +149,11 @@ private fun TunerScreen(engine: TunerEngine) {
                 if (freq == null) {
                     reading = null
                     wasInTune = false
+                    record(null)
                 } else {
                     val mapped = PitchUtils.mapFrequency(freq, PitchUtils.PRESETS[presetIndex])
+                    if (reading?.targetFreqHz != mapped.targetFreqHz) record(null) // new note
+                    record(mapped.centsOffset)
                     reading = mapped
                     if (mapped.isInTune && !wasInTune) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -158,6 +165,7 @@ private fun TunerScreen(engine: TunerEngine) {
         onStopOrDispose {
             engine.stopListening()
             reading = null
+            trace.clear()
         }
     }
 
@@ -179,7 +187,7 @@ private fun TunerScreen(engine: TunerEngine) {
     val statusColor = when {
         reading == null -> MaterialTheme.colorScheme.onSurfaceVariant
         reading!!.isInTune -> InTuneGreen
-        kotlin.math.abs(reading!!.centsOffset) <= 12f -> AccentAmber
+        abs(reading!!.centsOffset) <= 12f -> AccentAmber
         else -> FlatRed
     }
 
@@ -221,8 +229,8 @@ private fun TunerScreen(engine: TunerEngine) {
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(28.dp))
-            TunerGauge(cents = reading?.centsOffset ?: 0f, active = reading != null, color = statusColor)
+            Spacer(Modifier.height(16.dp))
+            PitchTrace(trace)
         }
 
         // Tap-to-hear reference tones
@@ -258,46 +266,53 @@ private fun TunerScreen(engine: TunerEngine) {
     }
 }
 
+private const val TRACE_POINTS = 90 // about 4 seconds
+
+private fun centsColor(cents: Float) = when {
+    abs(cents) <= 3f -> InTuneGreen
+    abs(cents) <= 12f -> AccentAmber
+    else -> FlatRed
+}
+
+/** Newest pitch is at the top and history scrolls down. Left is flat, right is sharp. */
 @Composable
-private fun TunerGauge(cents: Float, active: Boolean, color: Color) {
-    Canvas(modifier = Modifier.fillMaxWidth().height(150.dp)) {
-        val center = Offset(size.width / 2f, size.height - 16.dp.toPx())
-        val radius = minOf(size.width * 0.42f, size.height - 32.dp.toPx())
-
-        // Background arc
-        drawArc(
-            color = Color.DarkGray,
-            startAngle = 180f,
-            sweepAngle = 180f,
-            useCenter = false,
-            topLeft = Offset(center.x - radius, center.y - radius),
-            size = androidx.compose.ui.geometry.Size(radius * 2, radius * 2),
-            style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
+private fun PitchTrace(trace: List<Float?>) {
+    Canvas(modifier = Modifier.fillMaxWidth().height(180.dp)) {
+        val pad = 12.dp.toPx()
+        val half = size.width / 2f - pad
+        val step = (size.height - 2 * pad) / (TRACE_POINTS - 1)
+        fun point(index: Int, cents: Float) = Offset(
+            x = size.width / 2f + cents / 50f * half,
+            y = pad + (trace.lastIndex - index) * step
         )
 
-        // Center in-tune tick
-        drawLine(
-            color = InTuneGreen.copy(alpha = 0.7f),
-            start = Offset(center.x, center.y - radius - 14.dp.toPx()),
-            end = Offset(center.x, center.y - radius + 14.dp.toPx()),
-            strokeWidth = 3.dp.toPx()
-        )
+        // Grid every 25 cents, with a brighter target line in the middle
+        for (mark in -50..50 step 25) {
+            val x = size.width / 2f + mark / 50f * half
+            drawLine(
+                color = if (mark == 0) InTuneGreen.copy(alpha = 0.6f) else Color.DarkGray,
+                start = Offset(x, 0f),
+                end = Offset(x, size.height),
+                strokeWidth = if (mark == 0) 2.dp.toPx() else 1.dp.toPx()
+            )
+        }
 
-        // Needle
-        val normalized = (cents / 50f).coerceIn(-1f, 1f)
-        val angleRad = Math.toRadians((270.0 + normalized * 80.0))
-        val tip = Offset(
-            x = center.x + (radius * 0.92f) * cos(angleRad).toFloat(),
-            y = center.y + (radius * 0.92f) * sin(angleRad).toFloat()
-        )
-        drawLine(
-            color = if (active) color else Color.Gray,
-            start = center,
-            end = tip,
-            strokeWidth = 5.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawCircle(color = if (active) color else Color.Gray, radius = 9.dp.toPx(), center = center)
+        for (i in 1..trace.lastIndex) {
+            val from = trace[i - 1] ?: continue
+            val to = trace[i] ?: continue
+            val age = (trace.lastIndex - i).toFloat() / TRACE_POINTS
+            drawLine(
+                color = centsColor(to).copy(alpha = 1f - age),
+                start = point(i - 1, from),
+                end = point(i, to),
+                strokeWidth = 4.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+
+        trace.lastOrNull()?.let {
+            drawCircle(centsColor(it), radius = 8.dp.toPx(), center = point(trace.lastIndex, it))
+        }
     }
 }
 
