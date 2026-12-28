@@ -29,12 +29,21 @@ class HighPass(sampleRate: Int, cutoffHz: Double = 45.0) {
     }
 }
 
-private const val HOLD_FRAMES = 65 // about 3 seconds
+private const val HOLD_FRAMES = 130 // about 3 seconds
+private const val PAUSE_FRAMES = 16
+private const val CONFIRM_FRAMES = 3
 
-/** Median of recent readings drops one-off spikes; light averaging then steadies the line. */
+private fun cents(a: Float, b: Float) = 1200f * log2(a / b)
+
+/**
+ * A new note must repeat before it is shown, so pick noise and octave blips are dropped.
+ * A held note is median filtered, then averaged with more weight on clean frames.
+ */
 class PitchSmoother {
     private val recent = ArrayDeque<Float>()
     private var smooth = 0f
+    private var candidate = 0f
+    private var confirmations = 0
     private var missed = 0
 
     /** False while [add] is repeating the last reading after the note has faded. */
@@ -43,24 +52,35 @@ class PitchSmoother {
     fun reset() {
         recent.clear()
         smooth = 0f
+        confirmations = 0
         missed = 0
     }
 
-    fun add(freq: Float?): Float? {
+    fun add(freq: Float?, noise: Float = 0f): Float? {
         if (freq == null) {
+            confirmations = 0
             if (smooth == 0f) return null
             if (++missed <= HOLD_FRAMES) return smooth
             reset()
             return null
         }
-        if (missed > 8) reset() // a fresh pluck after a pause starts a new average
+        if (missed > PAUSE_FRAMES) reset() // a fresh pluck starts a new average
         missed = 0
+        if (smooth == 0f || abs(cents(freq, smooth)) > 40f) {
+            confirmations = if (confirmations > 0 && abs(cents(freq, candidate)) < 40f) confirmations + 1 else 1
+            candidate = freq
+            if (confirmations < CONFIRM_FRAMES) return if (smooth == 0f) null else smooth
+            recent.clear()
+            smooth = freq
+        }
+        confirmations = 0
         recent.addLast(freq)
-        if (recent.size > 11) recent.removeFirst()
+        if (recent.size > 9) recent.removeFirst()
         val median = recent.sorted()[recent.size / 2]
-        // Follow a new note or a big turn of the peg (over 40 cents) immediately
-        smooth = if (smooth == 0f || abs(1200f * log2(median / smooth)) > 40f) median
-        else smooth * 0.85f + median * 0.15f
+        val clean = (1f - noise / 0.3f).coerceIn(0f, 1f)
+        // React quickly while the peg is turning, settle hard when it is still
+        val weight = if (abs(cents(median, smooth)) > 8f) 0.35f else 0.03f + 0.12f * clean
+        smooth += (median - smooth) * weight
         return smooth
     }
 }

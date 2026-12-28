@@ -29,7 +29,6 @@ class TunerEngine {
 
     @SuppressLint("MissingPermission")
     fun startListening(scope: CoroutineScope, onFrequency: (freq: Float?, live: Boolean) -> Unit) {
-        stopListening()
         val previous = listenJob
         previous?.cancel()
 
@@ -46,7 +45,7 @@ class TunerEngine {
             try {
                 if (record.state != AudioRecord.STATE_INITIALIZED) return@launch
                 record.startRecording()
-                val hop = bufferSize / 2
+                val hop = bufferSize / 4
                 val pcm = ShortArray(hop)
                 val window = FloatArray(bufferSize)
                 val smoother = PitchSmoother()
@@ -65,7 +64,7 @@ class TunerEngine {
                         smoother.reset()
                         lastTarget = target
                     }
-                    val result = smoother.add(if (muted) null else detector.detect(window, target))
+                    val result = smoother.add(if (muted) null else detector.detect(window, target), detector.noise)
                     val live = smoother.isLive
                     withContext(Dispatchers.Main) { onFrequency(result, live) }
                 }
@@ -76,8 +75,7 @@ class TunerEngine {
     }
 
     fun stopListening() {
-        listenJob?.cancel()
-        listenJob = null
+        listenJob?.cancel() // kept so the next start can wait for it to release the mic
     }
 
     fun playReferenceTone(scope: CoroutineScope, freqHz: Double) {

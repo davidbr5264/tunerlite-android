@@ -131,7 +131,7 @@ private fun TunerScreen(engine: TunerEngine) {
     val selectedPreset = PitchUtils.PRESETS[presetIndex]
     var lockedString by rememberSaveable { mutableIntStateOf(-1) } // -1 = auto
     var reading by remember { mutableStateOf<PitchReading?>(null) }
-    var wasInTune by remember { mutableStateOf(false) }
+    var inTuneFrames by remember { mutableIntStateOf(0) }
     // Recent cents offsets, oldest first; null leaves a gap in the line
     val trace = remember { mutableStateListOf<Float?>() }
     fun record(cents: Float?) {
@@ -153,7 +153,7 @@ private fun TunerScreen(engine: TunerEngine) {
                     // Note faded: leave the last reading and line frozen on screen
                 } else if (freq == null) {
                     reading = null
-                    wasInTune = false
+                    inTuneFrames = 0
                     record(null)
                 } else {
                     val mapped = PitchUtils.mapFrequency(
@@ -166,10 +166,11 @@ private fun TunerScreen(engine: TunerEngine) {
                     if (reading?.targetFreqHz != mapped.targetFreqHz) record(null) // new note
                     record(mapped.centsOffset)
                     reading = mapped
-                    if (mapped.isInTune && !wasInTune) {
+                    // Buzz only once the note has stayed in tune, not while passing through
+                    inTuneFrames = if (mapped.isInTune) inTuneFrames + 1 else 0
+                    if (inTuneFrames == 10) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
-                    wasInTune = mapped.isInTune
                 }
             }
         }
@@ -276,7 +277,7 @@ private fun TunerScreen(engine: TunerEngine) {
                                 .selectable(selected = locked) {
                                     lockedString = if (locked) -1 else index
                                     reading = null
-                                    wasInTune = false
+                                    inTuneFrames = 0
                                     trace.clear()
                                     if (!locked) engine.playReferenceTone(scope, stringNote.freqHz)
                                 },
@@ -298,7 +299,7 @@ private fun TunerScreen(engine: TunerEngine) {
     }
 }
 
-private const val TRACE_POINTS = 130 // about 6 seconds
+private const val TRACE_POINTS = 260 // about 6 seconds
 
 private fun centsColor(cents: Float) = when {
     abs(cents) <= 3f -> InTuneGreen
